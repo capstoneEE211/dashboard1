@@ -1,0 +1,207 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>Clinic Queue Dashboard</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+
+<!-- Firebase v8 -->
+<script src="https://www.gstatic.com/firebasejs/8.10.1/firebase-app.js"></script>
+<script src="https://www.gstatic.com/firebasejs/8.10.1/firebase-database.js"></script>
+
+<style>
+body {
+  font-family: Arial, sans-serif;
+  background: #f4f6f8;
+  padding: 20px;
+}
+h1 {
+  text-align: center;
+  color: #16a34a;
+}
+.now-serving {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 15px;
+  margin-bottom: 25px;
+}
+.card {
+  background: #fff;
+  padding: 20px;
+  text-align: center;
+  border-radius: 8px;
+  box-shadow: 0 2px 6px rgba(0,0,0,0.1);
+}
+.number {
+  font-size: 36px;
+  font-weight: bold;
+}
+.room-title {
+  margin-top: 20px;
+  color: #15803d;
+}
+table {
+  width: 100%;
+  background: #fff;
+  border-collapse: collapse;
+  margin-bottom: 30px;
+}
+th, td {
+  padding: 12px;
+  border: 1px solid #ddd;
+  text-align: center;
+}
+th {
+  background: #16a34a;
+  color: white;
+}
+.no-queue {
+  color: #888;
+  font-style: italic;
+}
+</style>
+</head>
+
+<body>
+
+<h1>Clinic Queue Dashboard</h1>
+
+<!-- NOW SERVING -->
+<div class="now-serving">
+  <div class="card">
+    <h2>Room 1</h2>
+    <div class="number" id="room1">---</div>
+  </div>
+  <div class="card">
+    <h2>Room 2</h2>
+    <div class="number" id="room2">---</div>
+  </div>
+  <div class="card">
+    <h2>Pharmacy</h2>
+    <div class="number" id="pharmacy">---</div>
+  </div>
+</div>
+
+<!-- ROOM 1 LIST -->
+<h2 class="room-title">Estimated Treatment Time - Room 1</h2>
+<table>
+  <thead>
+    <tr><th>Queue No</th><th>Waiting Time</th></tr>
+  </thead>
+  <tbody id="room1List"></tbody>
+</table>
+
+<!-- ROOM 2 LIST -->
+<h2 class="room-title">Estimated Treatment Time - Room 2</h2>
+<table>
+  <thead>
+    <tr><th>Queue No</th><th>Waiting Time</th></tr>
+  </thead>
+  <tbody id="room2List"></tbody>
+</table>
+
+<script>
+/* ================= FIREBASE CONFIG ================= */
+const firebaseConfig = {
+  apiKey: "AIzaSyDU2RWkps0wf7HJXgZy1a9u5_zOL5wp9J4",
+  authDomain: "smartclinic-f5263.firebaseapp.com",
+  databaseURL: "https://smartclinic-f5263-default-rtdb.asia-southeast1.firebasedatabase.app",
+  projectId: "smartclinic-f5263",
+  storageBucket: "smartclinic-f5263.appspot.com",
+  messagingSenderId: "1085965413958",
+  appId: "1:1085965413958:web:18be38ec0f29686e36e447"
+};
+firebase.initializeApp(firebaseConfig);
+const db = firebase.database();
+
+/* ================= NOW SERVING LISTENER ================= */
+db.ref("queue").on("value", snap => {
+  const q = snap.val() || {};
+  room1.innerText = q.room1 || "---";
+  room2.innerText = q.room2 || "---";
+  pharmacy.innerText = q.pharmacy || "---";
+});
+
+/* ================= WAITING LIST LISTENER ================= */
+db.ref("queueList").on("value", snap => {
+  const data = snap.val() || {};
+  const list = Object.values(data);
+
+  const room1 = list.filter(p => p.roomNumber === 1)
+                    .sort((a,b)=>a.timestamp-b.timestamp);
+  const room2 = list.filter(p => p.roomNumber === 2)
+                    .sort((a,b)=>a.timestamp-b.timestamp);
+
+  render(room1List, room1);
+  render(room2List, room2);
+});
+
+function render(table, patients) {
+  if (patients.length === 0) {
+    table.innerHTML = `<tr><td colspan="2" class="no-queue">No patients</td></tr>`;
+    return;
+  }
+  table.innerHTML = "";
+  patients.forEach((p,i)=>{
+    table.innerHTML += `
+      <tr>
+        <td>${p.queueNumber}</td>
+        <td>${i===0?"Now":i*10+" min"}</td>
+      </tr>`;
+  });
+}
+
+/* ================= # BUTTON (NEXT PATIENT) ================= */
+document.addEventListener("keydown", async (e) => {
+  if (e.key !== "#") return;
+
+  await advanceRoom(1);
+  await advanceRoom(2);
+});
+
+async function advanceRoom(room) {
+  // 1️⃣ Get current serving queue number
+  const currentSnap = await db.ref("queue/room" + room).once("value");
+  const currentQueue = currentSnap.val();
+
+  // 2️⃣ Read full queue list ordered by timestamp
+  const snap = await db.ref("queueList")
+    .orderByChild("timestamp")
+    .once("value");
+
+  const data = snap.val();
+  if (!data) {
+    await db.ref("queue/room" + room).set("---");
+    return;
+  }
+
+  const list = Object.entries(data)
+    .map(([key, val]) => ({ key, ...val }))
+    .filter(p => p.roomNumber === room)
+    .sort((a, b) => a.timestamp - b.timestamp);
+
+  if (list.length === 0) {
+    await db.ref("queue/room" + room).set("---");
+    return;
+  }
+
+  // 3️⃣ Find index of current patient
+  let nextPatient = list[0];
+
+  if (currentQueue && currentQueue !== "---") {
+    const currentIndex = list.findIndex(p => p.queueNumber == currentQueue);
+    if (currentIndex >= 0 && currentIndex + 1 < list.length) {
+      nextPatient = list[currentIndex + 1];
+    }
+  }
+
+  // 4️⃣ Update NOW SERVING
+  await db.ref("queue/room" + room).set(nextPatient.queueNumber);
+
+  // 5️⃣ Remove from queue list
+  await db.ref("queueList/" + nextPatient.key).remove();
+}
+</script>
+
+</body>
+</html>
